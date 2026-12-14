@@ -17,7 +17,7 @@ Findings may only be marked `RESOLVED` when verified by tests or reproducible co
 | F-10 | Specialist coding & isolated sandbox | `app/agents/code_audit.py` | Phase 5 | `OPEN` | Currently AST syntax checks only; no isolated execution sandbox. |
 | F-11 | Upstream Vision Strategist | `app/media/qa.py` | Phase 5 | `OPEN` | VLM currently used for post-render frame QA only. |
 | F-12 | Explicit Alembic migrations | `migrations/versions/0001_initial.py` | Phase 2 | `OPEN` | Initial migration uses `Base.metadata.create_all()`. |
-| F-13 | Continuous Integration (CI) | `.github/workflows/ci.yml` | Phase 0 | `RESOLVED` | Added CI for Ruff, Mypy, Pytest+coverage, `pip-audit`, Gitleaks, Alembic migration smoke test, and Docker build + Trivy scan. |
+| F-13 | Continuous Integration (CI) | `.github/workflows/ci.yml` | Phase 0 | `PARTIAL` | CI workflow added (Ruff, Mypy, Pytest+coverage, `pip-audit`, Gitleaks, Alembic migration smoke test, Docker build + Trivy). Remains `PARTIAL` until all required CI jobs pass on PR #1. |
 | F-14 | Production Temporal profile | `compose.yaml` | Phase 8 | `OPEN` | Local Compose uses `temporal server start-dev`. |
 | F-15 | Professional CreatorOS UI | `app/templates/index.html` | Phase 10 | `OPEN` | Single HTML control panel; React + TS dashboard scheduled for Phase 10. |
 | F-16 | Multi-user identity & RBAC | `app/main.py`, `app/models.py` | Phase 7 | `OPEN` | Local single bearer-token mode only; no RBAC or tenant isolation. |
@@ -27,3 +27,21 @@ Findings may only be marked `RESOLVED` when verified by tests or reproducible co
 ## Open Governance Note
 
 - `LICENSE`: Intentionally omitted in Phase 0 until the repository owner selects the intended open-source license.
+
+## Mypy Phased Typing Baseline
+
+`mypy app` currently enforces type checking on 20 of 26 source modules. The following 6 legacy modules have `ignore_errors = true` in `pyproject.toml` and will be typed in Phases 1–2 (complete type coverage is **not** claimed while these exclusions remain):
+
+1. `app.activities.tasks`
+2. `app.main`
+3. `app.media.renderer`
+4. `app.services.youtube`
+5. `app.worker`
+6. `app.workflows.definitions`
+
+## Test Coverage Progressive Strategy
+
+- **Phase 0 baseline:** `15%` total statement coverage (8 unit tests covering schemas, code AST audit, research SSRF basics, and publish scheduling).
+- **Phases 1–2:** Add unit and integration tests for auth, streaming uploads, atomic publish claims, outbox dispatch, and Temporal workflow replay.
+- **Phase 3:** Add SSRF/DNS-pinning, redirect, and prompt-injection tests.
+- **Phases 4–6:** Add specialist agent contract, SVG/HTML sanitization, and `ProductionManifest` handoff tests.

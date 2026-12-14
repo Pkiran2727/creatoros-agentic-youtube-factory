@@ -12,7 +12,7 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY app ./app
 COPY scripts ./scripts
-RUN pip install --upgrade pip && pip install .
+RUN pip install --upgrade pip "setuptools>=78.1.1" && pip install .
 COPY alembic.ini ./
 COPY migrations ./migrations
 
