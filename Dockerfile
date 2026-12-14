@@ -4,7 +4,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     ffmpeg espeak-ng fonts-dejavu-core curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -12,7 +12,8 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY app ./app
 COPY scripts ./scripts
-RUN pip install --upgrade --force-reinstall pip "setuptools>=78.1.1" && pip install .
+RUN pip install --upgrade --force-reinstall pip "setuptools>=78.1.1" && pip install . \
+    && rm -rf /usr/local/lib/python3.12/ensurepip
 COPY alembic.ini ./
 COPY migrations ./migrations
 
