@@ -5,17 +5,16 @@ import json
 import logging
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 from sqlalchemy import select
 
+from app.agents.graphs import create_content_graph, create_script_graph, create_series_graph
 from app.agents.lesson_writer import LessonWriter
 from app.agents.planner import SeriesPlanner
-from app.agents.graphs import create_series_graph, create_content_graph, create_script_graph
 from app.config import get_settings
 from app.db import SessionLocal, init_db
 from app.models import Episode, Series, WorkflowEvent
-from app.schemas import AuditResult, EpisodeContent, EpisodeScript, SeriesPlan
+from app.schemas import EpisodeContent, EpisodeScript, SeriesPlan
 from app.services.ollama_gateway import OllamaGateway
 from app.services.research import ResearchService
 

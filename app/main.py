@@ -16,7 +16,11 @@ from app.config import get_settings
 from app.db import get_session, init_db
 from app.models import Approval, Episode, Series, WorkflowEvent
 from app.schemas import ApprovalRequest, SeriesCreateRequest, WorkflowStarted
-from app.workflows.definitions import EpisodeProductionWorkflow, SeriesProductionWorkflow, YouTubePublishWorkflow
+from app.workflows.definitions import (
+    EpisodeProductionWorkflow,
+    SeriesProductionWorkflow,
+    YouTubePublishWorkflow,
+)
 
 settings = get_settings()
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -289,6 +293,7 @@ async def approve_episode(episode_id: str, payload: ApprovalRequest, session: As
 @app.get("/api/v1/metrics", dependencies=[Depends(authorize)])
 async def get_metrics(session: AsyncSession = Depends(get_session)) -> dict:
     from sqlalchemy import case, func
+
     from app.models import LLMUsage
 
     totals = (await session.execute(

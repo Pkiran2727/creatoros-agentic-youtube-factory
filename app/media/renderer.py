@@ -227,7 +227,7 @@ class VideoRenderer:
     def _write_srt(self, path: Path, captions: list[str], durations: list[float]) -> None:
         current = 0.0
         blocks: list[str] = []
-        for index, (caption, duration) in enumerate(zip(captions, durations, strict=True), start=1):
+        for _index, (caption, duration) in enumerate(zip(captions, durations, strict=True), start=1):
             start, end = current, current + max(0.5, duration)
             # Split long scene narration into readable two-line subtitle blocks.
             words = caption.split()
