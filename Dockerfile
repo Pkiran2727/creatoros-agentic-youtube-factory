@@ -13,6 +13,7 @@ COPY pyproject.toml README.md ./
 COPY app ./app
 COPY scripts ./scripts
 RUN pip install --upgrade --force-reinstall pip "setuptools>=78.1.1" && pip install . \
+    && pip uninstall -y setuptools \
     && rm -rf /usr/local/lib/python3.12/ensurepip
 COPY alembic.ini ./
 COPY migrations ./migrations
