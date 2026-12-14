@@ -17,7 +17,7 @@ Findings may only be marked `RESOLVED` when verified by tests or reproducible co
 | F-10 | Specialist coding & isolated sandbox | `app/agents/code_audit.py` | Phase 5 | `OPEN` | Currently AST syntax checks only; no isolated execution sandbox. |
 | F-11 | Upstream Vision Strategist | `app/media/qa.py` | Phase 5 | `OPEN` | VLM currently used for post-render frame QA only. |
 | F-12 | Explicit Alembic migrations | `migrations/versions/0001_initial.py` | Phase 2 | `OPEN` | Initial migration uses `Base.metadata.create_all()`. |
-| F-13 | Continuous Integration (CI) | `.github/workflows/ci.yml` | Phase 0 | `PARTIAL` | CI workflow added (Ruff, Mypy, Pytest+coverage, `pip-audit`, Gitleaks, Alembic migration smoke test, Docker build + Trivy). Remains `PARTIAL` until all required CI jobs pass on PR #1. |
+| F-13 | Continuous Integration (CI) | `.github/workflows/ci.yml` | Phase 0 | `RESOLVED` | All 4 CI jobs (`Lint, Typecheck & Test`, `Docker Build & Trivy Scan`, `Alembic Migration Smoke Test`, `Dependency & Secret Scan`) passed in [run 49224287821](https://github.com/Pkiran2727/creatoros-agentic-youtube-factory/actions/runs/49224287821). |
 | F-14 | Production Temporal profile | `compose.yaml` | Phase 8 | `OPEN` | Local Compose uses `temporal server start-dev`. |
 | F-15 | Professional CreatorOS UI | `app/templates/index.html` | Phase 10 | `OPEN` | Single HTML control panel; React + TS dashboard scheduled for Phase 10. |
 | F-16 | Multi-user identity & RBAC | `app/main.py`, `app/models.py` | Phase 7 | `OPEN` | Local single bearer-token mode only; no RBAC or tenant isolation. |
