@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>YouTube AI Content Factory</title>
+  <style>
+    :root{color-scheme:dark;font-family:Inter,system-ui,sans-serif;background:#0b1220;color:#e5edf8}
+    body{max-width:1100px;margin:32px auto;padding:0 18px}h1{margin-bottom:4px}.muted{color:#9db0c9}
+    .card{background:#121e31;border:1px solid #263b57;border-radius:16px;padding:18px;margin:16px 0}
+    input,textarea,button{font:inherit;border-radius:9px;padding:11px;border:1px solid #36506e;background:#0b1728;color:#eff6ff;width:100%;box-sizing:border-box}
+    button{background:#1164a3;border:0;cursor:pointer;font-weight:650;margin-top:10px}button.secondary{background:#30445d}
+    label{display:block;margin:10px 0 5px;color:#b8c9de}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#07101d;padding:14px;border-radius:10px;max-height:460px;overflow:auto}
+    .pill{display:inline-block;border-radius:99px;padding:4px 9px;background:#213852;color:#b9dcff;font-size:12px}
+    @media(max-width:700px){.grid{grid-template-columns:1fr}}
+  </style>
+</head>
+<body>
+  <h1>Creator Factory</h1><div class="muted">Local-first multi-agent YouTube production · approval before public scheduling</div>
+  <section class="card">
+    <label>Local API bearer token (from .env)</label><input id="token" type="password" placeholder="Paste API_BEARER_TOKEN (blank only if configured blank)">
+    <div class="grid">
+      <div><label>Topic / concept</label><input id="topic" value="LangChain Tool Calling"></div>
+      <div><label>Channel</label><input id="channel" value="ItsPrasanna"></div>
+    </div>
+    <label>Audience</label><input id="audience" value="Beginner to intermediate developers">
+    <label>Channel style</label><textarea id="style" rows="2">Clear, concise, sharp, practical technical teaching with working Python examples. English narration.</textarea>
+    <label>Narration mode</label><select id="narrationMode"><option value="auto">Automatic local Piper (prefer own WAV if uploaded)</option><option value="manual">My own narration (workflow waits for WAV)</option><option value="piper">Piper local neural TTS</option><option value="espeak">eSpeak NG local TTS</option></select>
+    <label>Official reference URLs (one per line, optional)</label><textarea id="references" rows="3" placeholder="https://python.langchain.com/docs/...
+https://docs.ollama.com/..."></textarea>
+    <button onclick="createSeries()">Create 10-video series</button>
+    <div id="message" class="muted"></div>
+  </section>
+  <section class="card"><h2>Series</h2><button class="secondary" onclick="loadSeries()">Refresh</button><pre id="series">No series loaded.</pre></section>
+  <section class="card"><h2>Episode actions</h2>
+    <div class="grid"><div><label>Series ID</label><input id="seriesId" placeholder="Series UUID"></div><div><label>Episode number</label><input id="episodeNo" type="number" min="1" max="10" value="1"></div></div>
+    <button onclick="produceEpisode()">Produce episode</button>
+    <div class="grid"><div><label>Episode ID (for upload/approval)</label><input id="episodeId" placeholder="Episode UUID"></div><div><label>Approval name</label><input id="approvedBy" value="Channel owner"></div></div>
+    <label>Own narration WAV (manual mode)</label><input id="voiceoverFile" type="file" accept="audio/wav,.wav">
+    <button class="secondary" onclick="uploadVoiceover()">Upload narration and resume workflow</button>
+    <label>Approval notes</label><input id="approvalNotes" placeholder="Reviewed the final rendered video and approved public scheduling">
+    <button onclick="approveEpisode()">Approve and schedule publicly</button>
+    <pre id="episode">Episode details will appear here.</pre>
+  </section>
+  <section class="card"><h2>System metrics</h2><button class="secondary" onclick="loadMetrics()">Refresh metrics</button><pre id="metrics">No metrics loaded.</pre></section>
+  <section class="card"><h2>Recent workflow events</h2><button class="secondary" onclick="loadEvents()">Refresh events</button><pre id="events">No events loaded.</pre></section>
+<script>
+const token=()=>document.getElementById('token').value.trim();
+async function api(path,opts={}){const headers={...(opts.headers||{})};if(token())headers.Authorization='Bearer '+token();return fetch(path,{...opts,headers});}
+async function show(path,target){const r=await api(path);const t=await r.text();document.getElementById(target).textContent=t;if(!r.ok)throw new Error(t);return JSON.parse(t);}
+async function createSeries(){try{const payload={topic:document.getElementById('topic').value,video_count:10,channel_name:document.getElementById('channel').value,audience_level:document.getElementById('audience').value,language:'English',style:document.getElementById('style').value,narration_mode:document.getElementById('narrationMode').value,project_context:'One evolving practical project across the ten episodes',reference_urls:document.getElementById('references').value.split('\n').map(v=>v.trim()).filter(Boolean)};const r=await api('/api/v1/series',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const t=await r.text();document.getElementById('message').textContent=t;if(!r.ok)throw new Error(t);const o=JSON.parse(t);document.getElementById('seriesId').value=o.workflow_id.replace('series-production-','');}catch(e){document.getElementById('message').textContent=e.message;}}
+async function loadSeries(){const r=await api('/api/v1/series');document.getElementById('series').textContent=await r.text();}
+async function produceEpisode(){try{const id=document.getElementById('seriesId').value;const n=document.getElementById('episodeNo').value;const r=await api(`/api/v1/series/${id}/episodes/${n}/produce`,{method:'POST'});const t=await r.text();document.getElementById('episode').textContent=t;if(!r.ok)throw new Error(t);}catch(e){document.getElementById('episode').textContent=e.message;}}
+async function uploadVoiceover(){try{const id=document.getElementById('episodeId').value;const file=document.getElementById('voiceoverFile').files[0];if(!id||!file)throw new Error('Enter an episode ID and select a WAV file.');const form=new FormData();form.append('file',file);const r=await api(`/api/v1/episodes/${id}/voiceover`,{method:'POST',body:form});const t=await r.text();document.getElementById('episode').textContent=t;if(!r.ok)throw new Error(t);}catch(e){document.getElementById('episode').textContent=e.message;}}
+async function approveEpisode(){try{const id=document.getElementById('episodeId').value;const payload={approved_by:document.getElementById('approvedBy').value,notes:document.getElementById('approvalNotes').value,confirm_public_schedule:true};const r=await api(`/api/v1/episodes/${id}/approve`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});document.getElementById('episode').textContent=await r.text();}catch(e){document.getElementById('episode').textContent=e.message;}}
+async function loadMetrics(){const r=await api('/api/v1/metrics');document.getElementById('metrics').textContent=await r.text();}
+async function loadEvents(){const r=await api('/api/v1/events');document.getElementById('events').textContent=await r.text();}
+</script>
+</body></html>

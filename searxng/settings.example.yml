@@ -1,0 +1,13 @@
+use_default_settings: true
+
+server:
+  # Local-only development secret. Replace before using SearXNG outside this machine.
+  secret_key: "CHANGE_ME_SEARXNG_SECRET_KEY"
+  limiter: false
+  image_proxy: false
+  public_instance: false
+
+search:
+  formats:
+    - html
+    - json

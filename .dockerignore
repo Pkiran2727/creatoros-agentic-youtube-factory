@@ -1,0 +1,15 @@
+# Source control and local environment
+.git
+.env
+.env.*
+!.env.example
+secrets/
+data/
+workspace/
+.venv/
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.py[cod]
+searxng/settings.yml

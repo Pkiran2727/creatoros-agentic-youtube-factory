@@ -1,0 +1,26 @@
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/.gitkeep
+data/*
+!data/.gitkeep
+workspace/*
+!workspace/.gitkeep
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+.DS_Store
+*.mp4
+*.wav
+*.mp3
+*.srt
+*.png
+*.jpg
+*.jpeg
+
+# Generated local SearXNG config contains a unique instance secret.
+searxng/settings.yml
