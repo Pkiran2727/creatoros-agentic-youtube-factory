@@ -1,6 +1,6 @@
 # Audit Remediation Tracker
 
-Tracks all repository audit findings (`F-01` through `F-18`) from `CREATOROS_IMPLEMENTATION_PLAN.md` against current `HEAD`.
+Tracks all repository audit findings (`F-01` through `F-18`) from [CREATOROS_PRODUCT_ENGINEERING_EXECUTION_PLAN.md](CREATOROS_PRODUCT_ENGINEERING_EXECUTION_PLAN.md) against current `HEAD`.
 Findings may only be marked `RESOLVED` when verified by tests or reproducible command/CI evidence.
 
 | ID | Area | Code Reference | Target Phase | Status | Evidence / Notes |
