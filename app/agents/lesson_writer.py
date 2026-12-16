@@ -1,5 +1,10 @@
-from app.agents.prompts import CONTENT_AUDIT_SYSTEM, CONTENT_SYSTEM, SCRIPT_AUDIT_SYSTEM, SCRIPT_SYSTEM
 from app.agents.code_audit import audit_python_examples
+from app.agents.prompts import (
+    CONTENT_AUDIT_SYSTEM,
+    CONTENT_SYSTEM,
+    SCRIPT_AUDIT_SYSTEM,
+    SCRIPT_SYSTEM,
+)
 from app.schemas import AuditResult, EpisodeContent, EpisodeScript
 from app.services.ollama_gateway import OllamaGateway
 

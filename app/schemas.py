@@ -40,7 +40,7 @@ class SeriesPlan(BaseModel):
     episodes: list[EpisodeSpec] = Field(min_length=10, max_length=10)
 
     @model_validator(mode="after")
-    def validate_distinct_episodes(self) -> "SeriesPlan":
+    def validate_distinct_episodes(self) -> SeriesPlan:
         numbers = [episode.episode_number for episode in self.episodes]
         if sorted(numbers) != list(range(1, 11)):
             raise ValueError("Exactly ten episodes numbered 1 through 10 are required")

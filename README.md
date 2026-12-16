@@ -92,7 +92,7 @@ docker compose ps
 docker compose logs -f --tail=150 api worker temporal searxng
 ```
 
-Open the local dashboard:
+Open the local dashboard (default `API_HOST_PORT=8000`; override `API_HOST_PORT` in `.env` if port 8000 is already in use):
 
 ```text
 http://127.0.0.1:8000

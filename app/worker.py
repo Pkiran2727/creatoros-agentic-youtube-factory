@@ -9,7 +9,11 @@ from temporalio.worker import Worker
 from app.activities.definitions import ALL_ACTIVITIES
 from app.config import get_settings
 from app.db import init_db
-from app.workflows.definitions import EpisodeProductionWorkflow, SeriesProductionWorkflow, YouTubePublishWorkflow
+from app.workflows.definitions import (
+    EpisodeProductionWorkflow,
+    SeriesProductionWorkflow,
+    YouTubePublishWorkflow,
+)
 
 
 async def main() -> None:

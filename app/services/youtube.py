@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-import json
-from datetime import datetime, time, timedelta, timezone
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -16,7 +15,7 @@ SCOPES = ["https://www.googleapis.com/auth/youtube.upload", "https://www.googlea
 def next_publish_time(now: datetime | None = None, occupied_slots: list[datetime] | None = None) -> datetime:
     settings = get_settings()
     zone = ZoneInfo(settings.publish_timezone)
-    local_now = (now or datetime.now(timezone.utc)).astimezone(zone)
+    local_now = (now or datetime.now(UTC)).astimezone(zone)
     hour, minute = (int(part) for part in settings.publish_time.split(":"))
     desired_time = time(hour=hour, minute=minute)
     day_tokens = set(settings.publish_day_tokens)
@@ -26,7 +25,7 @@ def next_publish_time(now: datetime | None = None, occupied_slots: list[datetime
         candidate = datetime.combine(candidate_date, desired_time, tzinfo=zone)
         if (candidate.strftime("%a")[:3] in day_tokens and candidate > local_now + timedelta(minutes=10)
                 and candidate.replace(second=0, microsecond=0) not in occupied_local):
-            return candidate.astimezone(timezone.utc)
+            return candidate.astimezone(UTC)
     raise RuntimeError("Could not calculate a publishing slot from PUBLISH_DAYS and PUBLISH_TIME")
 
 
