@@ -12,7 +12,6 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY app ./app
 COPY scripts ./scripts
-RUN pip install --upgrade --force-reinstall pip "setuptools>=78.1.1" && pip install .
 RUN pip install --upgrade --force-reinstall pip "setuptools>=78.1.1" \
     && pip install . \
     && pip uninstall -y setuptools \
