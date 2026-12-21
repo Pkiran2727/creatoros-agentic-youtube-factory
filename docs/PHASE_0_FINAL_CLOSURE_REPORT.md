@@ -56,7 +56,8 @@ Phase 0 (Foundation, governance, reproducible dependencies, and CI) has been com
 - `aquasecurity/trivy-action` pinned to `a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0`.
 - `Dockerfile` applies `apt-get upgrade -y` (eliminating 9 Debian `trixie` OS CVEs), upgrades/uninstalls `setuptools` at build time, and removes `ensurepip`.
 - `.trivyignore` documents `CVE-2025-47273` (`setuptools 70.3.0` in the `python:3.12-slim` base layer, uninstalled in the runtime layer).
-- CI `Docker Build & Trivy Scan` passed with `exit-code: "1"` and `severity: CRITICAL,HIGH`.
+- **Configured Trivy failure threshold:** `exit-code: "1"` (`severity: CRITICAL,HIGH`, `ignore-unfixed: true`, `vuln-type: os,library`, `trivyignores: .trivyignore`).
+- **Actual CI scan result:** Successful Trivy scan with no blocking findings (exit code `0`).
 
 ## 9. Dependency & Secret Scan Findings
 
