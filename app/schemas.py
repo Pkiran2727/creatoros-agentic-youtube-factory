@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class EpisodeSpec(BaseModel):
@@ -56,13 +56,21 @@ class SeriesPlan(BaseModel):
 class SeriesCreateRequest(BaseModel):
     topic: str = Field(min_length=3, max_length=240)
     video_count: Literal[10] = 10
-    channel_name: str = "ItsPrasanna"
-    audience_level: str = "Beginner to intermediate developers"
-    language: str = "English"
-    style: str = "Clear, concise, practical technical teaching with working Python examples"
-    project_context: str = "Use one evolving practical project across the series"
+    channel_name: str = Field(default="ItsPrasanna", min_length=1, max_length=120)
+    audience_level: str = Field(default="Beginner to intermediate developers", min_length=1, max_length=240)
+    language: str = Field(default="English", min_length=2, max_length=40)
+    style: str = Field(default="Clear, concise, practical technical teaching with working Python examples", min_length=1, max_length=3000)
+    project_context: str = Field(default="Use one evolving practical project across the series", min_length=1, max_length=2000)
     narration_mode: Literal["auto", "manual", "piper", "espeak"] = "auto"
-    reference_urls: list[str] = Field(default_factory=list, max_length=20)
+    reference_urls: list[Annotated[AnyHttpUrl, Field(max_length=2048)]] = Field(default_factory=list, max_length=20)
+
+    @field_validator("reference_urls")
+    @classmethod
+    def reject_reference_credentials(cls, urls: list[AnyHttpUrl]) -> list[AnyHttpUrl]:
+        for url in urls:
+            if url.username or url.password:
+                raise ValueError("Reference URLs must not contain credentials")
+        return urls
 
 
 class EpisodeContent(BaseModel):
@@ -116,12 +124,18 @@ class EpisodeScript(BaseModel):
 class ApprovalRequest(BaseModel):
     approved_by: str = Field(min_length=2, max_length=100)
     notes: str = Field(default="", max_length=1000)
-    confirm_public_schedule: bool = True
+    confirm_public_schedule: bool
+
+
+class PlanReviewRequest(BaseModel):
+    approved_by: str = Field(min_length=2, max_length=100)
+    notes: str = Field(min_length=1, max_length=1000)
+    confirm_plan_with_audit_warnings: bool
 
 
 class WorkflowStarted(BaseModel):
     workflow_id: str
-    run_id: str
+    run_id: str | None = None
     status: str
 
 

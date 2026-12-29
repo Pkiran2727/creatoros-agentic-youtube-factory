@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -12,12 +12,14 @@ class Settings(BaseSettings):
     app_name: str = "YouTube AI Content Factory"
     log_level: str = "INFO"
     api_bearer_token: str = ""
+    api_approver_id: str = "Channel owner"
 
     database_url: str = "postgresql+asyncpg://creator_factory:creator_factory@localhost:5432/creator_factory"
 
     ollama_base_url: str = "http://localhost:11434"
     ollama_text_model: str = "qwen3.5:4b"
     ollama_vision_model: str = "qwen3.5:4b"
+    ollama_audit_model: str = ""
     ollama_num_ctx: int = 8192
     ollama_num_threads: int = 4
     ollama_num_predict: int = 4096
@@ -34,6 +36,7 @@ class Settings(BaseSettings):
     temporal_address: str = "localhost:7233"
     temporal_namespace: str = "default"
     temporal_task_queue: str = "creator-factory"
+    workflow_outbox_max_pending: int = Field(default=50, ge=1, le=100_000)
 
     workspace_dir: Path = Path("./workspace")
     media_output_dir: Path = Path("./workspace/output")

@@ -48,7 +48,14 @@ episodes numbered 1–10. Return a complete valid plan. Do not make new unsuppor
 
     async def audit_plan(self, request: dict, plan: SeriesPlan) -> AuditResult:
         prompt = f"Request: {request['topic']}\nAudience: {request.get('audience_level')}\n\nPlan:\n{plan.model_dump_json(indent=2)}\n\nAudit all ten episodes for overlap, prerequisite order, feasibility, distinct outcomes and practical demos."
-        result = await self.llm.generate_json(system=SERIES_AUDIT_SYSTEM, prompt=prompt, schema=AuditResult, temperature=0, purpose="series_curriculum_audit")
+        result = await self.llm.generate_json(
+            system=SERIES_AUDIT_SYSTEM,
+            prompt=prompt,
+            schema=AuditResult,
+            model=self.llm.settings.ollama_audit_model or None,
+            temperature=0,
+            purpose="series_curriculum_audit",
+        )
         # Deterministic duplicate detection is an additional gate, not replaced by LLM opinion.
         titles = [ep.title.casefold().strip() for ep in plan.episodes]
         outcomes = [ep.learning_outcome.casefold().strip() for ep in plan.episodes]

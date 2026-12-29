@@ -108,6 +108,8 @@ async def save_series(request: dict[str, Any], plan_data: dict[str, Any], audit_
         record.plan = plan_data
         record.plan_audit = audit_data
         record.status = "PLAN_APPROVED" if audit_data.get("passed") else "PLAN_REVIEW_REQUIRED"
+        # Persist the planned episode rows even when the LLM audit is inconclusive. A
+        # human can review/approve the stored plan through the API before starting work.
         for spec in plan.episodes:
             exists = await session.scalar(select(Episode).where(Episode.series_id == series_id, Episode.episode_number == spec.episode_number))
             if exists is None:
@@ -253,9 +255,18 @@ async def has_voiceover(series_id: str, episode_number: int) -> dict[str, Any]:
 async def render_episode(series_id: str, episode_number: int, script_data: dict[str, Any], workflow_id: str, narration_mode: str = "auto") -> dict[str, Any]:
     from app.media.renderer import VideoRenderer
 
-    _, episode = await load_episode(series_id, episode_number)
+    series, episode = await load_episode(series_id, episode_number)
     renderer = VideoRenderer()
-    result = await asyncio.to_thread(renderer.render, series_id, episode.id, episode_number, episode.title, script_data, narration_mode)
+    result = await asyncio.to_thread(
+        renderer.render,
+        series_id,
+        episode.id,
+        episode_number,
+        episode.title,
+        script_data,
+        narration_mode,
+        series.channel_name,
+    )
     async with SessionLocal() as session:
         current = await session.get(Episode, episode.id)
         current.video_path = result["video_path"]
@@ -272,7 +283,7 @@ async def audit_video(series_id: str, episode_number: int, render_result: dict[s
 
     _, episode = await load_episode(series_id, episode_number)
     auditor = VideoAuditor()
-    report = await auditor.audit(render_result["video_path"], episode.title)
+    report = await auditor.audit(render_result["video_path"], episode.title, render_result.get("subtitle_path"))
     async with SessionLocal() as session:
         current = await session.get(Episode, episode.id)
         current.video_qa = report
