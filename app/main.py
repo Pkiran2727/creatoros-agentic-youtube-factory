@@ -1,17 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import secrets
 import tempfile
 import wave
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,7 +24,13 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from app.config import get_settings
 from app.db import SessionLocal, get_session, init_db
 from app.models import Approval, Episode, Series, WorkflowEvent, WorkflowOutbox
-from app.schemas import ApprovalRequest, PlanReviewRequest, SeriesCreateRequest, WorkflowStarted
+from app.schemas import (
+    ApprovalRequest,
+    PlanReviewRequest,
+    PublishRetryRequest,
+    SeriesCreateRequest,
+    WorkflowStarted,
+)
 from app.workflows.definitions import (
     EpisodeProductionWorkflow,
     SeriesProductionWorkflow,
@@ -32,6 +41,8 @@ settings = get_settings()
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger(__name__)
 _temporal_client: Client | None = None
+_rate_limit_lock = asyncio.Lock()
+_rate_windows: dict[str, deque[float]] = {}
 
 
 @asynccontextmanager
@@ -63,6 +74,33 @@ async def _check_workflow_admission(session: AsyncSession) -> None:
     )
     if int(pending or 0) >= settings.workflow_outbox_max_pending:
         raise HTTPException(status_code=429, detail="Workflow queue is full; retry after pending work is dispatched")
+
+
+async def _check_rate_limit(request: Request, operation: str, limit: int) -> None:
+    now = monotonic()
+    authorization = request.headers.get("authorization", "")
+    principal = hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:16]
+    peer = request.client.host if request.client else "unknown"
+    key = f"{operation}:{peer}:{principal}"
+    async with _rate_limit_lock:
+        window = _rate_windows.setdefault(key, deque())
+        while window and window[0] <= now - 60:
+            window.popleft()
+        if len(window) >= limit:
+            retry_after = max(1, int(60 - (now - window[0])))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit reached for {operation}; retry later",
+                headers={"Retry-After": str(retry_after)},
+            )
+        window.append(now)
+        if len(_rate_windows) > 4096:
+            expired = [name for name, values in _rate_windows.items() if not values or values[-1] <= now - 60]
+            for name in expired:
+                _rate_windows.pop(name, None)
+            while len(_rate_windows) > 4096:
+                oldest = min(_rate_windows, key=lambda name: _rate_windows[name][-1])
+                _rate_windows.pop(oldest, None)
 
 
 async def _dispatch_workflow_outbox() -> None:
@@ -185,7 +223,8 @@ async def health(session: AsyncSession = Depends(get_session)) -> dict:
 
 
 @app.post("/api/v1/series", response_model=WorkflowStarted, dependencies=[Depends(authorize)])
-async def create_series(payload: SeriesCreateRequest, session: AsyncSession = Depends(get_session)) -> WorkflowStarted:
+async def create_series(payload: SeriesCreateRequest, request: Request, session: AsyncSession = Depends(get_session)) -> WorkflowStarted:
+    await _check_rate_limit(request, "series", settings.api_series_requests_per_minute)
     await _check_workflow_admission(session)
     series_id = str(uuid4())
     workflow_id = f"series-production-{series_id}"
@@ -278,7 +317,8 @@ async def approve_series_plan(
 
 
 @app.post("/api/v1/series/{series_id}/episodes/{episode_number}/produce", dependencies=[Depends(authorize)])
-async def produce_episode(series_id: str, episode_number: int, session: AsyncSession = Depends(get_session)) -> dict:
+async def produce_episode(series_id: str, episode_number: int, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _check_rate_limit(request, "episode", settings.api_episode_requests_per_minute)
     episode = await session.scalar(select(Episode).where(Episode.series_id == series_id, Episode.episode_number == episode_number).with_for_update())
     if episode is None:
         raise HTTPException(status_code=404, detail="Episode not found")
@@ -331,7 +371,8 @@ async def get_episode(episode_id: str, session: AsyncSession = Depends(get_sessi
 
 
 @app.post("/api/v1/episodes/{episode_id}/voiceover", dependencies=[Depends(authorize)])
-async def upload_voiceover(episode_id: str, file: UploadFile = File(...), session: AsyncSession = Depends(get_session)) -> dict:
+async def upload_voiceover(episode_id: str, request: Request, file: UploadFile = File(...), session: AsyncSession = Depends(get_session)) -> dict:
+    await _check_rate_limit(request, "voiceover", settings.api_uploads_per_minute)
     episode = await session.get(Episode, episode_id)
     if episode is None:
         raise HTTPException(status_code=404, detail="Episode not found")
@@ -399,7 +440,8 @@ async def download_episode_thumbnail(episode_id: str, session: AsyncSession = De
 
 
 @app.post("/api/v1/episodes/{episode_id}/approve", dependencies=[Depends(authorize)])
-async def approve_episode(episode_id: str, payload: ApprovalRequest, session: AsyncSession = Depends(get_session)) -> dict:
+async def approve_episode(episode_id: str, payload: ApprovalRequest, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _check_rate_limit(request, "publish", settings.api_publish_requests_per_minute)
     episode = await session.scalar(select(Episode).where(Episode.id == episode_id).with_for_update())
     if episode is None:
         raise HTTPException(status_code=404, detail="Episode not found")
@@ -431,6 +473,36 @@ async def approve_episode(episode_id: str, payload: ApprovalRequest, session: As
     ))
     await session.commit()
     return {"workflow_id": workflow_id, "run_id": None, "status": "QUEUED_FOR_UPLOAD_AND_SCHEDULE", "approval_id": approval.id}
+
+
+@app.post("/api/v1/episodes/{episode_id}/publish-retry", dependencies=[Depends(authorize)])
+async def retry_publish_postprocessing(
+    episode_id: str,
+    payload: PublishRetryRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    await _check_rate_limit(request, "publish", settings.api_publish_requests_per_minute)
+    episode = await session.scalar(select(Episode).where(Episode.id == episode_id).with_for_update())
+    if episode is None:
+        raise HTTPException(status_code=404, detail="Episode not found")
+    if not payload.confirm_resume:
+        raise HTTPException(status_code=400, detail="Explicit confirmation is required to resume publishing")
+    if not episode.youtube_video_id or not episode.scheduled_publish_at:
+        raise HTTPException(status_code=409, detail="No persisted YouTube video and schedule are available to resume")
+    if episode.status not in {"UPLOAD_POSTPROCESSING_FAILED", "PUBLISH_RESULT_UNKNOWN"}:
+        raise HTTPException(status_code=409, detail=f"Publishing cannot be resumed from status {episode.status}")
+    await _check_workflow_admission(session)
+    workflow_id = f"youtube-publish-{episode_id}-resume-{uuid4().hex[:8]}"
+    episode.status = "UPLOAD_POSTPROCESSING"
+    session.add(WorkflowOutbox(
+        workflow_id=workflow_id,
+        workflow_type="youtube_publish",
+        args=[episode_id],
+        task_queue=settings.temporal_task_queue,
+    ))
+    await session.commit()
+    return {"workflow_id": workflow_id, "run_id": None, "status": "QUEUED_FOR_PUBLISH_RESUME"}
 
 
 @app.get("/api/v1/metrics", dependencies=[Depends(authorize)])

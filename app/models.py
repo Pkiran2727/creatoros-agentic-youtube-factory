@@ -7,12 +7,10 @@ from sqlalchemy import (
     BigInteger,
     DateTime,
     ForeignKey,
-    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
-    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -50,12 +48,6 @@ class Episode(Base):
     __tablename__ = "episodes"
     __table_args__ = (
         UniqueConstraint("series_id", "episode_number", name="uq_episode_series_number"),
-        Index(
-            "uq_episodes_scheduled_publish_at",
-            "scheduled_publish_at",
-            unique=True,
-            postgresql_where=text("scheduled_publish_at IS NOT NULL"),
-        ),
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))

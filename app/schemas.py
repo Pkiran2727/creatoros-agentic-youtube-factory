@@ -133,6 +133,10 @@ class PlanReviewRequest(BaseModel):
     confirm_plan_with_audit_warnings: bool
 
 
+class PublishRetryRequest(BaseModel):
+    confirm_resume: bool
+
+
 class WorkflowStarted(BaseModel):
     workflow_id: str
     run_id: str | None = None

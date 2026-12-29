@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     api_bearer_token: str = ""
     api_approver_id: str = "Channel owner"
+    api_series_requests_per_minute: int = Field(default=3, ge=1, le=1000)
+    api_episode_requests_per_minute: int = Field(default=10, ge=1, le=1000)
+    api_uploads_per_minute: int = Field(default=3, ge=1, le=1000)
+    api_publish_requests_per_minute: int = Field(default=5, ge=1, le=1000)
 
     database_url: str = "postgresql+asyncpg://creator_factory:creator_factory@localhost:5432/creator_factory"
 

@@ -2,8 +2,8 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.main import authorize, settings
-from app.schemas import ApprovalRequest, PlanReviewRequest, SeriesCreateRequest
+from app.main import _check_rate_limit, authorize, settings
+from app.schemas import ApprovalRequest, PlanReviewRequest, PublishRetryRequest, SeriesCreateRequest
 
 
 @pytest.mark.asyncio
@@ -50,3 +50,24 @@ def test_series_request_bounds_strings_and_rejects_credential_urls():
 def test_plan_review_requires_explicit_confirmation():
     with pytest.raises(ValidationError):
         PlanReviewRequest(approved_by="Channel owner", notes="Reviewed the plan")
+
+
+def test_publish_retry_requires_explicit_confirmation():
+    with pytest.raises(ValidationError):
+        PublishRetryRequest()
+    assert PublishRetryRequest(confirm_resume=True).confirm_resume
+
+
+@pytest.mark.asyncio
+async def test_expensive_api_operations_are_rate_limited():
+    from types import SimpleNamespace
+
+    request = SimpleNamespace(
+        headers={"authorization": "Bearer test-token"},
+        client=SimpleNamespace(host="127.0.0.1"),
+    )
+    await _check_rate_limit(request, "test-operation", 1)
+    with pytest.raises(HTTPException) as exc:
+        await _check_rate_limit(request, "test-operation", 1)
+    assert exc.value.status_code == 429
+    assert exc.value.headers["Retry-After"]

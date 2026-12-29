@@ -129,11 +129,17 @@ def _set_assets_sync(video_id: str, thumbnail_path: str | None, subtitle_path: s
         ).execute()
     if subtitle_path and Path(subtitle_path).is_file():
         language_code = _youtube_language_code(language) or "en"
-        youtube.captions().insert(
-            part="snippet",
-            body={"snippet": {"videoId": video_id, "language": language_code, "name": language[:50], "isDraft": False}},
-            media_body=MediaFileUpload(subtitle_path, mimetype="application/x-subrip"),
-        ).execute()
+        caption_body = {"snippet": {"videoId": video_id, "language": language_code, "name": language[:50], "isDraft": False}}
+        existing = youtube.captions().list(part="snippet", videoId=video_id).execute().get("items", [])
+        match = next(
+            (item for item in existing if item.get("snippet", {}).get("language") == language_code and item.get("snippet", {}).get("name") == language[:50]),
+            None,
+        )
+        media = MediaFileUpload(subtitle_path, mimetype="application/x-subrip")
+        if match:
+            youtube.captions().update(part="snippet", body={"id": match["id"], **caption_body}, media_body=media).execute()
+        else:
+            youtube.captions().insert(part="snippet", body=caption_body, media_body=media).execute()
 
 
 def _schedule_sync(video_id: str, publish_at: datetime) -> None:
@@ -161,9 +167,12 @@ async def upload_and_schedule_episode(episode_id: str) -> dict:
         episode = await session.scalar(select(Episode).where(Episode.id == episode_id).with_for_update())
         if episode is None:
             raise ValueError("Episode not found")
-        if episode.youtube_video_id:
+        resume_existing = bool(episode.youtube_video_id)
+        if resume_existing and episode.status == "SCHEDULED":
             return {"status": "ALREADY_SCHEDULED", "youtube_video_id": episode.youtube_video_id}
-        if episode.status != "APPROVED_FOR_SCHEDULING":
+        if resume_existing and episode.status not in {"UPLOAD_POSTPROCESSING", "UPLOAD_POSTPROCESSING_FAILED", "PUBLISH_RESULT_UNKNOWN"}:
+            raise RuntimeError(f"Episode status is {episode.status}; existing upload cannot be resumed")
+        if not resume_existing and episode.status != "APPROVED_FOR_SCHEDULING":
             raise RuntimeError(f"Episode status is {episode.status}; it is not approved for publishing")
         approval = await session.scalar(
             select(Approval).where(Approval.episode_id == episode_id).order_by(Approval.approved_at.desc())
@@ -183,14 +192,23 @@ async def upload_and_schedule_episode(episode_id: str) -> dict:
             "thumbnail_path": episode.thumbnail_path,
             "subtitle_path": episode.subtitle_path,
         }
-        # Serialize slot allocation across API/worker processes. The partial unique index
-        # is a second line of defense if a caller bypasses this allocator.
-        await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('creator_factory_publish_slots'))"))
-        occupied_slots = list((await session.scalars(select(Episode.scheduled_publish_at).where(Episode.scheduled_publish_at.is_not(None)))).all())
-        publish_at = episode.scheduled_publish_at or next_publish_time(occupied_slots=occupied_slots)
-        episode.scheduled_publish_at = publish_at
-        episode.status = "UPLOAD_IN_PROGRESS"
+        if resume_existing:
+            if episode.scheduled_publish_at is None:
+                raise RuntimeError("Existing YouTube upload has no reserved publish time")
+            video_id = episode.youtube_video_id
+            publish_at = episode.scheduled_publish_at
+            episode.status = "UPLOAD_POSTPROCESSING"
+        else:
+            # Serialize slot allocation across API/worker processes.
+            await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('creator_factory_publish_slots'))"))
+            occupied_slots = list((await session.scalars(select(Episode.scheduled_publish_at).where(Episode.scheduled_publish_at.is_not(None)))).all())
+            publish_at = episode.scheduled_publish_at or next_publish_time(occupied_slots=occupied_slots)
+            episode.scheduled_publish_at = publish_at
+            episode.status = "UPLOAD_IN_PROGRESS"
         await session.commit()
+    if resume_existing:
+        await _finish_publish_postprocessing(episode_id, video_id, paths, language, publish_at)
+        return {"status": "SCHEDULED", "youtube_video_id": video_id, "publish_at": publish_at.isoformat(), "resumed": True}
     try:
         video_id = await asyncio.to_thread(
             _upload_sync,
@@ -220,6 +238,20 @@ async def upload_and_schedule_episode(episode_id: str) -> dict:
         episode.scheduled_publish_at = publish_at
         episode.status = "UPLOAD_POSTPROCESSING"
         await session.commit()
+    await _finish_publish_postprocessing(episode_id, video_id, paths, language, publish_at)
+    return {"status": "SCHEDULED", "youtube_video_id": video_id, "publish_at": publish_at.isoformat()}
+
+
+async def _finish_publish_postprocessing(
+    episode_id: str,
+    video_id: str,
+    paths: dict[str, str | None],
+    language: str,
+    publish_at: datetime,
+) -> None:
+    from app.db import SessionLocal
+    from app.models import Episode
+
     try:
         await asyncio.to_thread(_set_assets_sync, video_id, paths["thumbnail_path"], paths["subtitle_path"], language)
         await asyncio.to_thread(_schedule_sync, video_id, publish_at)
@@ -235,4 +267,3 @@ async def upload_and_schedule_episode(episode_id: str) -> dict:
         if episode is not None:
             episode.status = "SCHEDULED"
             await session.commit()
-    return {"status": "SCHEDULED", "youtube_video_id": video_id, "publish_at": publish_at.isoformat()}

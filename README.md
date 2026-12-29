@@ -100,7 +100,7 @@ http://127.0.0.1:8000
 
 Paste the locally generated `API_BEARER_TOKEN` from `.env` into the dashboard. The dashboard/API, Temporal UI/API and SearXNG UI are bound to localhost only. Do not change these bindings until you have added real authentication, TLS and network policy.
 
-The API rejects an empty or example-placeholder bearer token. `API_APPROVER_ID` sets the one local operator identity recorded for plan and publishing approvals; this single-token mode is not multi-user authentication. A workflow create/start request returns `QUEUED` while the durable outbox dispatches it to Temporal.
+The API rejects an empty or example-placeholder bearer token. `API_APPROVER_ID` sets the one local operator identity recorded for plan and publishing approvals; this single-token mode is not multi-user authentication. Expensive actions use configurable token/IP limits, and workflow starts return `QUEUED` while the durable outbox dispatches them to Temporal. If thumbnail/caption processing fails after the video upload, use **Resume failed YouTube post-processing** to retry those steps without uploading another video.
 
 Health and metrics:
 
