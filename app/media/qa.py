@@ -29,13 +29,13 @@ class VideoAuditor:
         self.settings = get_settings()
         self.llm = OllamaGateway()
 
-    async def audit(self, video_path: str, episode_title: str) -> dict[str, Any]:
+    async def audit(self, video_path: str, episode_title: str, subtitle_path: str | None = None) -> dict[str, Any]:
         try:
-            return await self._audit_impl(video_path, episode_title)
+            return await self._audit_impl(video_path, episode_title, subtitle_path)
         finally:
             await self.llm.close()
 
-    async def _audit_impl(self, video_path: str, episode_title: str) -> dict[str, Any]:
+    async def _audit_impl(self, video_path: str, episode_title: str, subtitle_path: str | None = None) -> dict[str, Any]:
         path = Path(video_path)
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -52,8 +52,25 @@ class VideoAuditor:
         if video_stream:
             width, height = int(video_stream.get("width", 0)), int(video_stream.get("height", 0))
             checks.append({"name": "resolution", "passed": width >= 1280 and height >= 720, "width": width, "height": height})
+            video_duration = float(video_stream.get("duration", duration) or duration)
         else:
             width = height = 0
+            video_duration = 0.0
+
+        if audio_stream:
+            audio_duration = float(audio_stream.get("duration", duration) or duration)
+            sync_delta = abs(video_duration - audio_duration)
+            checks.append({"name": "audio_video_duration_alignment", "passed": sync_delta <= 2.5, "delta_seconds": round(sync_delta, 3)})
+        else:
+            audio_duration = 0.0
+
+        if subtitle_path:
+            subtitle = Path(subtitle_path)
+            subtitle_text = subtitle.read_text(encoding="utf-8", errors="replace") if subtitle.is_file() else ""
+            cues = re.findall(r"(\d{2}:\d{2}:\d{2},\d{3})\s*-->\s*(\d{2}:\d{2}:\d{2},\d{3})", subtitle_text)
+            valid_cues = bool(cues) and all(self._srt_seconds(end) > self._srt_seconds(start) for start, end in cues)
+            final_cue = self._srt_seconds(cues[-1][1]) if cues else 0.0
+            checks.append({"name": "subtitle_file_and_timing", "passed": valid_cues and final_cue <= duration + 2, "cue_count": len(cues), "last_cue_seconds": final_cue})
 
         frame_reports: list[dict[str, Any]] = []
         if video_stream and duration > 0:
@@ -89,6 +106,18 @@ class VideoAuditor:
             except Exception as exc:
                 silence_text = f"silence analysis unavailable: {exc}"
         silence_events = len(re.findall(r"silence_start", silence_text))
+        try:
+            black = subprocess.run(
+                ["ffmpeg", "-i", str(path), "-vf", "blackdetect=d=2:pix_th=0.10", "-an", "-f", "null", "-"],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            black_events = len(re.findall(r"black_start:", black.stderr))
+            checks.append({"name": "extended_black_frames", "passed": black.returncode == 0 and black_events == 0, "events": black_events, "available": black.returncode == 0})
+        except Exception as exc:
+            checks.append({"name": "extended_black_frames", "passed": False, "available": False, "detail": type(exc).__name__})
         passed = all(item["passed"] for item in checks)
         report = {
             "passed": passed,
@@ -99,6 +128,12 @@ class VideoAuditor:
             "checks": checks,
             "sampled_frames": frame_reports,
             "audio_silence_events_over_8s": silence_events,
+            "audio_duration_seconds": audio_duration,
             "audio_analysis_note": "Silence is reported for human review; it is not automatically rejected.",
         }
         return report
+
+    @staticmethod
+    def _srt_seconds(value: str) -> float:
+        hours, minutes, seconds = value.replace(",", ".").split(":")
+        return int(hours) * 3600 + int(minutes) * 60 + float(seconds)

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from app.services.youtube import next_publish_time
+from app.services.youtube import _youtube_language_code, next_publish_time
 
 
 def test_next_publish_time_is_future_and_on_configured_weekday():
@@ -20,3 +20,9 @@ def test_scheduler_skips_already_occupied_publish_slot():
     local = result.astimezone(ZoneInfo("Asia/Kolkata"))
     assert local.strftime("%a")[:3] == "Fri"
     assert (local.hour, local.minute) == (18, 0)
+
+
+def test_youtube_language_metadata_uses_configured_language():
+    assert _youtube_language_code("Telugu") == "te"
+    assert _youtube_language_code("en") == "en"
+    assert _youtube_language_code("Unknown language name") is None

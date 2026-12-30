@@ -1,21 +1,36 @@
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
+import os
 import secrets
+import tempfile
+import wave
+from collections import deque
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from temporalio.client import Client
+from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 
 from app.config import get_settings
-from app.db import get_session, init_db
-from app.models import Approval, Episode, Series, WorkflowEvent
-from app.schemas import ApprovalRequest, SeriesCreateRequest, WorkflowStarted
+from app.db import SessionLocal, get_session, init_db
+from app.models import Approval, Episode, Series, WorkflowEvent, WorkflowOutbox
+from app.schemas import (
+    ApprovalRequest,
+    PlanReviewRequest,
+    PublishRetryRequest,
+    SeriesCreateRequest,
+    WorkflowStarted,
+)
 from app.workflows.definitions import (
     EpisodeProductionWorkflow,
     SeriesProductionWorkflow,
@@ -26,25 +41,146 @@ settings = get_settings()
 logging.basicConfig(level=settings.log_level, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger(__name__)
 _temporal_client: Client | None = None
+_rate_limit_lock = asyncio.Lock()
+_rate_windows: dict[str, deque[float]] = {}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _temporal_client
     await init_db()
-    _temporal_client = await Client.connect(settings.temporal_address, namespace=settings.temporal_namespace)
+    try:
+        _temporal_client = await Client.connect(settings.temporal_address, namespace=settings.temporal_namespace)
+    except Exception as exc:
+        _temporal_client = None
+        logger.warning("Temporal is unavailable at API startup; workflow outbox will retry: %s", type(exc).__name__)
+    dispatcher = asyncio.create_task(_dispatch_workflow_outbox())
     yield
+    dispatcher.cancel()
+    try:
+        await dispatcher
+    except asyncio.CancelledError:
+        pass
     _temporal_client = None
 
 
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 
 
+async def _check_workflow_admission(session: AsyncSession) -> None:
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('creator_factory_workflow_admission'))"))
+    pending = await session.scalar(
+        select(func.count(WorkflowOutbox.id)).where(WorkflowOutbox.status == "PENDING")
+    )
+    if int(pending or 0) >= settings.workflow_outbox_max_pending:
+        raise HTTPException(status_code=429, detail="Workflow queue is full; retry after pending work is dispatched")
+
+
+async def _check_rate_limit(request: Request, operation: str, limit: int) -> None:
+    now = monotonic()
+    authorization = request.headers.get("authorization", "")
+    principal = hashlib.sha256(authorization.encode("utf-8")).hexdigest()[:16]
+    peer = request.client.host if request.client else "unknown"
+    key = f"{operation}:{peer}:{principal}"
+    async with _rate_limit_lock:
+        window = _rate_windows.setdefault(key, deque())
+        while window and window[0] <= now - 60:
+            window.popleft()
+        if len(window) >= limit:
+            retry_after = max(1, int(60 - (now - window[0])))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Rate limit reached for {operation}; retry later",
+                headers={"Retry-After": str(retry_after)},
+            )
+        window.append(now)
+        if len(_rate_windows) > 4096:
+            expired = [name for name, values in _rate_windows.items() if not values or values[-1] <= now - 60]
+            for name in expired:
+                _rate_windows.pop(name, None)
+            while len(_rate_windows) > 4096:
+                oldest = min(_rate_windows, key=lambda name: _rate_windows[name][-1])
+                _rate_windows.pop(oldest, None)
+
+
+async def _dispatch_workflow_outbox() -> None:
+    global _temporal_client
+    workflow_types = {
+        "series": SeriesProductionWorkflow,
+        "episode": EpisodeProductionWorkflow,
+        "youtube_publish": YouTubePublishWorkflow,
+    }
+    while True:
+        client = _temporal_client
+        if client is None:
+            try:
+                client = await Client.connect(settings.temporal_address, namespace=settings.temporal_namespace)
+                _temporal_client = client
+            except Exception as exc:
+                logger.warning("Temporal reconnect failed: %s", type(exc).__name__)
+                await asyncio.sleep(5)
+                continue
+        try:
+            async with SessionLocal() as session:
+                row = await session.scalar(
+                    select(WorkflowOutbox)
+                    .where(
+                        WorkflowOutbox.status == "PENDING",
+                        WorkflowOutbox.next_attempt_at <= datetime.now(UTC),
+                    )
+                    .order_by(WorkflowOutbox.created_at)
+                    .limit(1)
+                    .with_for_update(skip_locked=True)
+                )
+                if row is not None:
+                    workflow_type = workflow_types.get(row.workflow_type)
+                    if workflow_type is None:
+                        row.status = "FAILED"
+                        row.last_error = f"Unknown workflow type: {row.workflow_type}"
+                    else:
+                        try:
+                            handle = await client.start_workflow(
+                                workflow_type.run,
+                                args=row.args,
+                                id=row.workflow_id,
+                                task_queue=row.task_queue,
+                                id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+                                id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
+                                rpc_timeout=timedelta(seconds=10),
+                            )
+                            row.status = "DISPATCHED"
+                            row.run_id = handle.result_run_id
+                            row.last_error = ""
+                        except Exception as exc:
+                            try:
+                                # A previous dispatch may have reached Temporal before the
+                                # database commit failed. Reconcile by stable workflow ID.
+                                existing = await client.get_workflow_handle(row.workflow_id).describe()
+                            except Exception:
+                                row.attempts += 1
+                                row.last_error = type(exc).__name__
+                                row.next_attempt_at = datetime.now(UTC) + timedelta(seconds=min(2 ** min(row.attempts, 8), 300))
+                                _temporal_client = None
+                            else:
+                                row.status = "DISPATCHED"
+                                row.run_id = existing.run_id
+                                row.last_error = ""
+                    await session.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Workflow outbox dispatch failed")
+        await asyncio.sleep(1)
+
+
 async def authorize(authorization: str | None = Header(default=None)) -> None:
     expected = settings.api_bearer_token
-    if not expected:
-        return  # safe only because Compose binds the API to 127.0.0.1 by default
-    supplied = authorization.removeprefix("Bearer ") if authorization else ""
+    if not expected or expected.startswith("CHANGE_ME"):
+        logger.error("API_BEARER_TOKEN is missing or still a placeholder; refusing protected API access")
+        raise HTTPException(status_code=503, detail="API authentication is not configured")
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
+    supplied = authorization[7:]
     if not secrets.compare_digest(supplied, expected):
         raise HTTPException(status_code=401, detail="Missing or invalid bearer token")
 
@@ -76,40 +212,37 @@ async def health(session: AsyncSession = Depends(get_session)) -> dict:
     finally:
         await llm.close()
     return {
-        "status": "ok" if db_ok and _temporal_client is not None and model_health.get("ok") and model_health.get("text_model_available") and model_health.get("vision_model_available") else "degraded",
+        "status": "ok" if db_ok and _temporal_client is not None and model_health.get("ok") and model_health.get("text_model_available") and model_health.get("vision_model_available") and model_health.get("audit_model_available", True) else "degraded",
         "database": db_ok,
         "temporal": _temporal_client is not None,
         "ollama": model_health,
         "text_model": settings.ollama_text_model,
         "vision_model": settings.ollama_vision_model,
+        "audit_model": settings.ollama_audit_model or settings.ollama_text_model,
     }
 
 
 @app.post("/api/v1/series", response_model=WorkflowStarted, dependencies=[Depends(authorize)])
-async def create_series(payload: SeriesCreateRequest, session: AsyncSession = Depends(get_session)) -> WorkflowStarted:
+async def create_series(payload: SeriesCreateRequest, request: Request, session: AsyncSession = Depends(get_session)) -> WorkflowStarted:
+    await _check_rate_limit(request, "series", settings.api_series_requests_per_minute)
+    await _check_workflow_admission(session)
     series_id = str(uuid4())
     workflow_id = f"series-production-{series_id}"
     request = payload.model_dump(mode="json")
     record = Series(
         id=series_id, topic=payload.topic, channel_name=payload.channel_name,
         audience_level=payload.audience_level, language=payload.language, style=payload.style,
-        narration_mode=payload.narration_mode, reference_urls=payload.reference_urls, status="PLANNING",
+        narration_mode=payload.narration_mode, reference_urls=payload.model_dump(mode="json")["reference_urls"], status="PLANNING",
     )
     session.add(record)
+    session.add(WorkflowOutbox(
+        workflow_id=workflow_id,
+        workflow_type="series",
+        args=[request, series_id],
+        task_queue=settings.temporal_task_queue,
+    ))
     await session.commit()
-    client = temporal_client()
-    try:
-        handle = await client.start_workflow(
-            SeriesProductionWorkflow.run,
-            args=[request, series_id],
-            id=workflow_id,
-            task_queue=settings.temporal_task_queue,
-        )
-    except Exception:
-        record.status = "PLANNING_FAILED"
-        await session.commit()
-        raise
-    return WorkflowStarted(workflow_id=workflow_id, run_id=handle.result_run_id, status="STARTED")
+    return WorkflowStarted(workflow_id=workflow_id, status="QUEUED")
 
 
 @app.get("/api/v1/series", dependencies=[Depends(authorize)])
@@ -148,8 +281,44 @@ async def get_series(series_id: str, session: AsyncSession = Depends(get_session
     }
 
 
+@app.post("/api/v1/series/{series_id}/approve-plan", dependencies=[Depends(authorize)])
+async def approve_series_plan(
+    series_id: str,
+    payload: PlanReviewRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    series = await session.scalar(select(Series).where(Series.id == series_id).with_for_update())
+    if series is None:
+        raise HTTPException(status_code=404, detail="Series not found")
+    if series.status != "PLAN_REVIEW_REQUIRED" or not series.plan:
+        raise HTTPException(status_code=409, detail=f"Series plan cannot be approved from status {series.status}")
+    if not payload.confirm_plan_with_audit_warnings:
+        raise HTTPException(status_code=400, detail="Explicit confirmation of the plan review is required")
+    if not secrets.compare_digest(payload.approved_by, settings.api_approver_id):
+        raise HTTPException(status_code=403, detail="Approval actor does not match the configured API approver")
+    series.status = "PLAN_APPROVED"
+    series.plan_audit = {
+        **(series.plan_audit or {}),
+        "human_review": {
+            "approved_by": payload.approved_by,
+            "notes": payload.notes,
+            "approved_with_audit_warnings": True,
+        },
+    }
+    session.add(WorkflowEvent(
+        workflow_id=f"series-plan-review-{series_id}",
+        entity_id=series_id,
+        stage="plan_human_review",
+        status="APPROVED_WITH_AUDIT_WARNINGS",
+        detail={"approved_by": payload.approved_by, "notes": payload.notes},
+    ))
+    await session.commit()
+    return {"series_id": series_id, "status": series.status, "message": "Plan approved; episodes can now be started individually."}
+
+
 @app.post("/api/v1/series/{series_id}/episodes/{episode_number}/produce", dependencies=[Depends(authorize)])
-async def produce_episode(series_id: str, episode_number: int, session: AsyncSession = Depends(get_session)) -> dict:
+async def produce_episode(series_id: str, episode_number: int, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _check_rate_limit(request, "episode", settings.api_episode_requests_per_minute)
     episode = await session.scalar(select(Episode).where(Episode.series_id == series_id, Episode.episode_number == episode_number).with_for_update())
     if episode is None:
         raise HTTPException(status_code=404, detail="Episode not found")
@@ -158,25 +327,21 @@ async def produce_episode(series_id: str, episode_number: int, session: AsyncSes
     series = await session.get(Series, series_id)
     if series is None:
         raise HTTPException(status_code=404, detail="Series not found")
+    if series.status != "PLAN_APPROVED":
+        raise HTTPException(status_code=409, detail=f"Series plan must be PLAN_APPROVED; current status: {series.status}")
+    await _check_workflow_admission(session)
     narration_mode = series.narration_mode
-    episode.status = "QUEUED"
-    await session.commit()
     workflow_id = f"episode-production-{episode.id}-{uuid4().hex[:8]}"
+    episode.status = "QUEUED"
     episode.active_workflow_id = workflow_id
+    session.add(WorkflowOutbox(
+        workflow_id=workflow_id,
+        workflow_type="episode",
+        args=[series_id, episode_number, narration_mode],
+        task_queue=settings.temporal_task_queue,
+    ))
     await session.commit()
-    try:
-        handle = await temporal_client().start_workflow(
-            EpisodeProductionWorkflow.run,
-            args=[series_id, episode_number, narration_mode],
-            id=workflow_id,
-            task_queue=settings.temporal_task_queue,
-        )
-    except Exception:
-        episode.status = "PLANNED"
-        episode.active_workflow_id = None
-        await session.commit()
-        raise
-    return {"workflow_id": workflow_id, "run_id": handle.result_run_id, "episode_id": episode.id, "status": "STARTED"}
+    return {"workflow_id": workflow_id, "run_id": None, "episode_id": episode.id, "status": "QUEUED"}
 
 
 @app.get("/api/v1/episodes/{episode_id}", dependencies=[Depends(authorize)])
@@ -206,21 +371,43 @@ async def get_episode(episode_id: str, session: AsyncSession = Depends(get_sessi
 
 
 @app.post("/api/v1/episodes/{episode_id}/voiceover", dependencies=[Depends(authorize)])
-async def upload_voiceover(episode_id: str, file: UploadFile = File(...), session: AsyncSession = Depends(get_session)) -> dict:
+async def upload_voiceover(episode_id: str, request: Request, file: UploadFile = File(...), session: AsyncSession = Depends(get_session)) -> dict:
+    await _check_rate_limit(request, "voiceover", settings.api_uploads_per_minute)
     episode = await session.get(Episode, episode_id)
     if episode is None:
         raise HTTPException(status_code=404, detail="Episode not found")
     if file.content_type not in {"audio/wav", "audio/x-wav", "audio/wave", "application/octet-stream"}:
         raise HTTPException(status_code=415, detail="Upload a WAV narration file")
-    content = await file.read()
-    if not content or len(content) > 150 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="Voiceover must be non-empty and at most 150 MB")
     voice_dir = settings.workspace_dir / "voiceovers"
     voice_dir.mkdir(parents=True, exist_ok=True)
     path = voice_dir / f"{episode.id}.wav"
-    path.write_bytes(content)
-    episode.voiceover_path = str(path)
-    await session.commit()
+    max_bytes = 150 * 1024 * 1024
+    tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{episode.id}.", suffix=".upload", dir=voice_dir)
+    tmp_path = Path(tmp_name)
+    size = 0
+    try:
+        with os.fdopen(tmp_fd, "wb") as output:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise HTTPException(status_code=413, detail="Voiceover must be at most 150 MB")
+                output.write(chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="Voiceover must not be empty")
+        try:
+            with wave.open(str(tmp_path), "rb") as wav:
+                if wav.getnframes() <= 0 or wav.getframerate() <= 0 or wav.getnchannels() not in {1, 2}:
+                    raise ValueError("WAV must contain non-empty mono or stereo audio")
+                if wav.getnframes() / wav.getframerate() > 3 * 60 * 60:
+                    raise ValueError("WAV narration may not exceed three hours")
+        except (wave.Error, EOFError, ValueError) as exc:
+            raise HTTPException(status_code=415, detail="Upload must be a valid mono or stereo WAV file") from exc
+        os.replace(tmp_path, path)
+        episode.voiceover_path = str(path)
+        await session.commit()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+        await file.close()
     workflow_id = episode.active_workflow_id
     signal_sent = False
     try:
@@ -233,7 +420,7 @@ async def upload_voiceover(episode_id: str, file: UploadFile = File(...), sessio
         # The file remains in the shared workspace. If the child workflow has not started waiting yet,
         # its has_voiceover activity will detect it before the wait condition.
         logger.info("Voiceover saved; workflow signal not delivered (%s). File existence is durable.", type(exc).__name__)
-    return {"episode_id": episode.id, "voiceover_path": str(path), "bytes": len(content), "signal_sent": signal_sent, "message": "Voiceover saved. A manual-narration episode will resume automatically when its workflow is waiting."}
+    return {"episode_id": episode.id, "voiceover_path": str(path), "bytes": size, "signal_sent": signal_sent, "message": "Voiceover saved. A manual-narration episode will resume automatically when its workflow is waiting."}
 
 
 @app.get("/api/v1/episodes/{episode_id}/video", dependencies=[Depends(authorize)])
@@ -253,8 +440,9 @@ async def download_episode_thumbnail(episode_id: str, session: AsyncSession = De
 
 
 @app.post("/api/v1/episodes/{episode_id}/approve", dependencies=[Depends(authorize)])
-async def approve_episode(episode_id: str, payload: ApprovalRequest, session: AsyncSession = Depends(get_session)) -> dict:
-    episode = await session.get(Episode, episode_id)
+async def approve_episode(episode_id: str, payload: ApprovalRequest, request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    await _check_rate_limit(request, "publish", settings.api_publish_requests_per_minute)
+    episode = await session.scalar(select(Episode).where(Episode.id == episode_id).with_for_update())
     if episode is None:
         raise HTTPException(status_code=404, detail="Episode not found")
     if episode.status != "AWAITING_HUMAN_APPROVAL":
@@ -263,8 +451,11 @@ async def approve_episode(episode_id: str, payload: ApprovalRequest, session: As
         raise HTTPException(status_code=409, detail="Video QA has not passed")
     if not payload.confirm_public_schedule:
         raise HTTPException(status_code=400, detail="Public schedule confirmation is required")
+    if not secrets.compare_digest(payload.approved_by, settings.api_approver_id):
+        raise HTTPException(status_code=403, detail="Approval actor does not match the configured API approver")
     if not Path(settings.youtube_client_secrets_file).is_file() or not Path(settings.youtube_token_file).is_file():
         raise HTTPException(status_code=424, detail="YouTube OAuth is not configured. Complete the local OAuth setup before approving a public schedule.")
+    await _check_workflow_admission(session)
     approval = Approval(
         episode_id=episode_id,
         approved_by=payload.approved_by,
@@ -273,21 +464,45 @@ async def approve_episode(episode_id: str, payload: ApprovalRequest, session: As
     )
     session.add(approval)
     episode.status = "APPROVED_FOR_SCHEDULING"
+    workflow_id = f"youtube-publish-{episode_id}"
+    session.add(WorkflowOutbox(
+        workflow_id=workflow_id,
+        workflow_type="youtube_publish",
+        args=[episode_id],
+        task_queue=settings.temporal_task_queue,
+    ))
     await session.commit()
-    workflow_id = f"youtube-publish-{episode_id}-{uuid4().hex[:8]}"
-    try:
-        handle = await temporal_client().start_workflow(
-            YouTubePublishWorkflow.run,
-            args=[episode_id],
-            id=workflow_id,
-            task_queue=settings.temporal_task_queue,
-        )
-    except Exception:
-        await session.delete(approval)
-        episode.status = "AWAITING_HUMAN_APPROVAL"
-        await session.commit()
-        raise
-    return {"workflow_id": workflow_id, "run_id": handle.result_run_id, "status": "UPLOAD_AND_SCHEDULE_STARTED", "approval_id": approval.id}
+    return {"workflow_id": workflow_id, "run_id": None, "status": "QUEUED_FOR_UPLOAD_AND_SCHEDULE", "approval_id": approval.id}
+
+
+@app.post("/api/v1/episodes/{episode_id}/publish-retry", dependencies=[Depends(authorize)])
+async def retry_publish_postprocessing(
+    episode_id: str,
+    payload: PublishRetryRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    await _check_rate_limit(request, "publish", settings.api_publish_requests_per_minute)
+    episode = await session.scalar(select(Episode).where(Episode.id == episode_id).with_for_update())
+    if episode is None:
+        raise HTTPException(status_code=404, detail="Episode not found")
+    if not payload.confirm_resume:
+        raise HTTPException(status_code=400, detail="Explicit confirmation is required to resume publishing")
+    if not episode.youtube_video_id or not episode.scheduled_publish_at:
+        raise HTTPException(status_code=409, detail="No persisted YouTube video and schedule are available to resume")
+    if episode.status not in {"UPLOAD_POSTPROCESSING_FAILED", "PUBLISH_RESULT_UNKNOWN"}:
+        raise HTTPException(status_code=409, detail=f"Publishing cannot be resumed from status {episode.status}")
+    await _check_workflow_admission(session)
+    workflow_id = f"youtube-publish-{episode_id}-resume-{uuid4().hex[:8]}"
+    episode.status = "UPLOAD_POSTPROCESSING"
+    session.add(WorkflowOutbox(
+        workflow_id=workflow_id,
+        workflow_type="youtube_publish",
+        args=[episode_id],
+        task_queue=settings.temporal_task_queue,
+    ))
+    await session.commit()
+    return {"workflow_id": workflow_id, "run_id": None, "status": "QUEUED_FOR_PUBLISH_RESUME"}
 
 
 @app.get("/api/v1/metrics", dependencies=[Depends(authorize)])

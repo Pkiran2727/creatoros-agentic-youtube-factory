@@ -6,8 +6,8 @@ Create Date: 2026-11-24
 """
 from alembic import op
 
-from app.db import Base
 from app import models  # noqa: F401 - register all tables
+from app.db import Base
 
 revision = "0001_initial"
 down_revision = None
