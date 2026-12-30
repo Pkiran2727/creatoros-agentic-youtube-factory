@@ -1,4 +1,4 @@
-.PHONY: up up-search down logs ps pull-model test lint
+.PHONY: up up-search down logs ps pull-model test lint typecheck security build
 
 up:
 	docker compose up -d --build
@@ -19,7 +19,16 @@ pull-model:
 	./scripts/pull_models.sh
 
 test:
-	pytest -q
+	uv run --extra dev pytest -q --cov=app --cov-report=term-missing
 
 lint:
-	ruff check app tests
+	uv run --extra dev ruff check app tests
+
+typecheck:
+	uv run --extra dev mypy app
+
+security:
+	uv run --with pip-audit pip-audit
+
+build:
+	docker compose build

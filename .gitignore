@@ -12,6 +12,8 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+*.egg-info/
 .venv/
 .DS_Store
 *.mp4

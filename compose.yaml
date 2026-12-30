@@ -2,7 +2,7 @@ name: youtube-ai-content-factory
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-creator_factory}
@@ -22,7 +22,7 @@ services:
   temporal:
     # Local development server with persistent local DB file. Replace with managed Temporal
     # or a production Temporal cluster before exposing the system beyond localhost.
-    image: temporalio/temporal:1.10.1
+    image: temporalio/temporal:1.10.1@sha256:b228dadf9cdb6c7c02a1394b89dd76f827aac9760e458fce42f0899a10141225
     command: ["server", "start-dev", "--ip", "0.0.0.0", "--db-filename", "/var/lib/temporal/temporal.db"]
     restart: unless-stopped
     ports:
@@ -53,7 +53,7 @@ services:
       MEDIA_OUTPUT_DIR: /workspace/output
       YOUTUBE_TOKEN_FILE: /data/credentials/youtube_token.json
     ports:
-      - "127.0.0.1:8008:8000"
+      - "127.0.0.1:${API_HOST_PORT:-8000}:8000"
       - "127.0.0.1:8765:8765"
     healthcheck:
       test: ["CMD", "python", "-c", "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=8)); raise SystemExit(0 if d.get('status') == 'ok' else 1)"]
@@ -109,7 +109,7 @@ services:
   # Keyless meta-search. It depends on upstream search engines and may be rate-limited;
   # source provenance remains mandatory and the pipeline must not invent sources when it is down.
   searxng:
-    image: searxng/searxng:latest
+    image: searxng/searxng@sha256:649ac027b32c7175cd21f7dfb52d2aac208a4366d8fdb5df9861320b8c377581
     restart: unless-stopped
     ports:
       - "127.0.0.1:8088:8080"

@@ -45,8 +45,9 @@ If upstream search is blocked, pass official documentation URLs in `reference_ur
 ### Inspect one episode
 
 ```bash
+# Uses API_HOST_PORT from .env (default 8000)
 curl -H "Authorization: Bearer $API_BEARER_TOKEN" \
-  http://127.0.0.1:8000/api/v1/episodes/<EPISODE_UUID>
+  "http://127.0.0.1:${API_HOST_PORT:-8000}/api/v1/episodes/<EPISODE_UUID>"
 ```
 
 ### Logs and workflow UI

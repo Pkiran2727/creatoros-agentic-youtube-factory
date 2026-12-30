@@ -17,9 +17,9 @@ The Qwen 3.5 Ollama model family supports text, image input and tools; the `4b` 
 ## Architecture
 
 - **FastAPI**: dashboard, authenticated API, status and approval endpoints.
-- **Temporal**: durable long-running workflows, activity retries, child workflows, workflow recovery and scheduling.
+- **Temporal**: durable long-running workflows, activity retries, child workflows, workflow recovery and scheduling. API workflow requests are committed to a PostgreSQL outbox before dispatch, so a Temporal restart does not lose accepted work.
 - **LangGraph**: topic analysis, ten-episode curriculum design, independent curriculum audit, lesson writer/auditor/reviser and script writer/auditor/reviser.
-- **Ollama**: one shared `qwen3.5:4b` model for text and visual sampled-frame review; calls are serialized.
+- **Ollama**: one shared `qwen3.5:4b` model for text and visual sampled-frame review; calls are serialized. Set `OLLAMA_AUDIT_MODEL` to a different installed model to separate the configured writer and audit model.
 - **SearXNG**: self-hosted meta-search; no separate paid search API key is required. Upstream engines can rate-limit or change, so supply official reference URLs if search is unavailable.
 - **PostgreSQL + Alembic**: persistent workflow/business state and schema migrations.
 - **Local workspace**: source packs, generated lesson/script JSON, voiceovers, rendered MP4s, thumbnails, captions and audit reports.
@@ -92,13 +92,15 @@ docker compose ps
 docker compose logs -f --tail=150 api worker temporal searxng
 ```
 
-Open the local dashboard:
+Open the local dashboard (default `API_HOST_PORT=8000`; override `API_HOST_PORT` in `.env` if port 8000 is already in use):
 
 ```text
 http://127.0.0.1:8000
 ```
 
 Paste the locally generated `API_BEARER_TOKEN` from `.env` into the dashboard. The dashboard/API, Temporal UI/API and SearXNG UI are bound to localhost only. Do not change these bindings until you have added real authentication, TLS and network policy.
+
+The API rejects an empty or example-placeholder bearer token. `API_APPROVER_ID` sets the one local operator identity recorded for plan and publishing approvals; this single-token mode is not multi-user authentication. Expensive actions use configurable token/IP limits, and workflow starts return `QUEUED` while the durable outbox dispatches them to Temporal. If thumbnail/caption processing fails after the video upload, use **Resume failed YouTube post-processing** to retry those steps without uploading another video.
 
 Health and metrics:
 
@@ -118,6 +120,8 @@ In the dashboard:
 - Audience: `Beginner to intermediate developers`
 - Language: `English`
 - Narration mode: choose `auto` for Piper or `manual` for your voice.
+
+If a series finishes with `PLAN_REVIEW_REQUIRED`, inspect its plan and audit through `GET /api/v1/series/{series_id}`, then use **Approve plan after human review** before starting an episode. That action records an explicit owner review; it does not convert an LLM audit into a passing result.
 
 The system generates and audits a ten-episode plan, then starts ten durable child workflows. The Temporal worker and shared Ollama gateway serialize heavy inference/render activities (one at a time by default), while the child workflows remain independently resumable. In manual narration mode, all ten episodes can reach their own voiceover wait without Episode 1 blocking the rest. A child workflow may return a status such as `RESEARCH_BLOCKED`, `CONTENT_REVIEW_REQUIRED`, `SCRIPT_REVIEW_REQUIRED`, `VIDEO_QA_FAILED`, or `AWAITING_HUMAN_APPROVAL`. Failed episodes do not silently pass; inspect the episode object, source pack and audit JSON before retrying.
 

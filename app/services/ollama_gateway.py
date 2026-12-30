@@ -60,11 +60,16 @@ class OllamaGateway:
             response.raise_for_status()
             models = response.json().get("models", [])
             names = [item.get("name", "") for item in models]
+            def available(model: str) -> bool:
+                normalized = model if ":" in model else f"{model}:latest"
+                return normalized in names
+
             return {
                 "ok": True,
                 "models": names,
-                "text_model_available": any(self.settings.ollama_text_model in n for n in names),
-                "vision_model_available": any(self.settings.ollama_vision_model in n for n in names),
+                "text_model_available": available(self.settings.ollama_text_model),
+                "vision_model_available": available(self.settings.ollama_vision_model),
+                "audit_model_available": not self.settings.ollama_audit_model or available(self.settings.ollama_audit_model),
             }
         except httpx.HTTPError as exc:
             return {"ok": False, "error": str(exc)}

@@ -4,7 +4,6 @@ from datetime import timedelta
 from temporalio import workflow
 from temporalio.common import RetryPolicy
 
-
 ACTIVITY_RETRY = RetryPolicy(
     initial_interval=timedelta(seconds=3),
     backoff_coefficient=2.0,
