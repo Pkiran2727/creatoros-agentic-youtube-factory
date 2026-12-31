@@ -2,7 +2,7 @@
 
 A local-first, durable multi-agent system that turns one topic into a ten-episode technical-video series. The starter implementation includes a LangGraph reasoning layer, Temporal durable workflows, Ollama text + vision, keyless SearXNG research, lesson/script auditing, local narration, slide-based video rendering, sampled-frame VLM QA, human approval, and gated YouTube scheduling.
 
-> **Project status:** runnable starter implementation, not yet a validated production deployment on your PC. It has been syntax-checked and its local unit tests pass in the build environment. Docker, Ollama, PostgreSQL, Temporal and YouTube OAuth need to be installed/configured and integration-tested on your Ubuntu machine. See `docs/KNOWN_LIMITATIONS.md` before treating it as production-ready.
+> **Project status:** runnable local-first starter. CI covers linting, type checking, tests, dependency/secret scans, migrations and a Docker vulnerability scan; the local stack has also been started and health-checked in the development environment. A fresh clone still needs its own Docker and Ollama setup, model download and configuration. YouTube OAuth and production-scale operation need separate setup and validation. See `docs/KNOWN_LIMITATIONS.md` before treating it as production-ready.
 
 ## Hardware profile used for defaults
 
@@ -31,6 +31,14 @@ Temporal owns *durable execution*. LangGraph owns *reasoning and bounded agent r
 ## What the first renderer produces
 
 The initial renderer creates narrated 16:9 technical lesson videos from generated scenes, branded slides, optional code panels, subtitles and a thumbnail. It can use a manually recorded WAV or local Piper voice. It does **not yet** create rich motion graphics, live IDE screen recordings, automatic diagrams from arbitrary source code, or scene-level lip-synced avatars. Those are deliberate later production adapters; the current output is an inspectable and auditable baseline, not a claim of broadcast-quality generative video.
+
+### Short output preview
+
+This 18-second excerpt comes from a locally generated Model Context Protocol lesson. It shows the current slide renderer and Piper narration. Click the preview image to open the MP4.
+
+[![CreatorOS generated video preview](docs/assets/creatoros-output-preview.png)](docs/assets/creatoros-output-preview.mp4)
+
+The sample illustrates the current baseline output; it is not a claim of production-ready video quality.
 
 ## 1. Host setup (Ubuntu)
 
